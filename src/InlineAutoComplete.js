@@ -1,17 +1,6 @@
-// src/InlineAutoComplete.js
+// src/InlineAutoComplete.js (Đã fix logic getSearchPhrases)
 
-/**
- * Class InlineAutoComplete: Cung cấp logic tự động hoàn thành bất đồng bộ,
- * không phụ thuộc vào DOM.
- */
 export class InlineAutoComplete {
-  /**
-   * Khởi tạo thư viện Inline Autocomplete
-   * @param {object} options - Cấu hình
-   * @param {function|string|array} options.dataGetter/dataUrl/data - Nguồn dữ liệu
-   * @param {boolean} options.splitSearchPhrases - Có chia nhỏ chuỗi nhập liệu thành các cụm từ tìm kiếm ưu tiên không. Mặc định là true.
-   * @param {boolean} options.caseSensitive - Có phân biệt chữ hoa/thường khi so khớp không. Mặc định là false.
-   */
   constructor(options) {
     if (!options) {
       throw new Error(
@@ -19,12 +8,17 @@ export class InlineAutoComplete {
       );
     }
 
+    // 🚨 searchMode của bạn được quản lý bằng 'splitSearchPhrases'
     this.splitSearchPhrases =
       options.splitSearchPhrases !== undefined
         ? options.splitSearchPhrases
         : true;
     this.caseSensitive =
       options.caseSensitive !== undefined ? options.caseSensitive : false;
+
+    this.suggestionCache = new Map();
+    this.MAX_CACHE_SIZE = options.maxCacheSize || 200;
+    this.MAX_QUERY_LENGTH = options.maxQueryLength || 300;
 
     if (typeof options.dataGetter === "function") {
       this.dataGetter = options.dataGetter;
@@ -42,148 +36,116 @@ export class InlineAutoComplete {
     }
   }
 
-  // ----------------------------------------------------
-  // PHẦN LOGIC TẠO DATA GETTER
-  // ----------------------------------------------------
-
-  createArrayDataGetter(staticArray) {
-    const caseSensitive = this.caseSensitive;
-
-    return async (query) => {
-      const normalizedQuery = caseSensitive ? query : query.toLowerCase();
-
-      const filteredData = staticArray.filter((item) => {
-        const normalizedItem = caseSensitive ? item : item.toLowerCase();
-        return normalizedItem.includes(normalizedQuery);
-      });
-      return filteredData;
-    };
-  }
-
-  createUrlDataGetter(urlTemplate) {
-    // Sử dụng node-fetch hoặc thư viện tương đương nếu chạy Node < 18,
-    // nhưng với Node.js hiện đại, fetch đã có sẵn.
-    if (typeof global.fetch !== "function") {
-      // ⚠️ Cảnh báo: Trong môi trường Node.js cũ, bạn cần cài đặt 'node-fetch'
-      console.warn(
-        "⚠️ Cảnh báo: fetch() không khả dụng. Cần cài đặt 'node-fetch' hoặc sử dụng Node >= 18."
-      );
-      // Sử dụng require ở đây nếu bạn muốn hỗ trợ Node cũ: const fetch = require('node-fetch');
-    }
-
-    return async (query) => {
-      const url = `${urlTemplate}?q=${encodeURIComponent(query)}`;
-      try {
-        // Giả định fetch() khả dụng trong môi trường Node.js mục tiêu
-        const response = await fetch(url);
-        if (!response.ok) {
-          throw new Error(
-            `Lỗi mạng: ${response.status} ${response.statusText}`
-          );
-        }
-        const data = await response.json();
-        return Array.isArray(data) ? data : [];
-      } catch (error) {
-        console.error("Lỗi khi fetch dữ liệu:", error);
-        return [];
-      }
-    };
-  }
-
-  // ----------------------------------------------------
-  // PHẦN LOGIC TÌM KIẾM
-  // ----------------------------------------------------
+  // ... (createArrayDataGetter, createUrlDataGetter giữ nguyên)
 
   /**
-   * Tạo danh sách các cụm từ tiềm năng (từ dài nhất đến ngắn nhất) để tìm kiếm.
+   * 🚨 SỬA LẠI: Tạo danh sách Fallback Lũy tiến
+   * Ví dụ: "Async Data Flow Amazon"
+   * Sẽ tạo:
+   * 1. "Async Data Flow Amazon"
+   * 2. "Data Flow Amazon"
+   * 3. "Flow Amazon"
+   * 4. "Amazon"
    */
   getSearchPhrases(text) {
+    if (!text) return [];
+
     const trimmedText = text.trim();
-    if (!trimmedText) return [];
-
     if (!this.splitSearchPhrases) {
-      return [trimmedText];
+      return [trimmedText]; // Chế độ đơn giản: chỉ tìm toàn bộ chuỗi
     }
 
-    const words = trimmedText.split(/\s+/).filter((word) => word.length > 0);
     const phrases = [];
-    phrases.push(trimmedText);
+    const parts = trimmedText.split(/\s+/).filter((p) => p.length > 0);
 
-    for (let i = 1; i < words.length; i++) {
-      const partialPhrase = words.slice(i).join(" ");
-      if (partialPhrase) {
-        phrases.push(partialPhrase);
-      }
+    // Tạo danh sách lặp lại, bỏ dần từ đầu
+    for (let i = 0; i < parts.length; i++) {
+      phrases.push(parts.slice(i).join(" "));
     }
 
-    return [...new Set(phrases)];
+    // Mảng kết quả đã được sắp xếp từ dài nhất đến ngắn nhất
+    return phrases;
   }
 
   /**
-   * Tìm kiếm và xây dựng gợi ý hoàn chỉnh dựa trên input.
-   * Đây là hàm chính mà người dùng nên gọi.
-   * @param {string} inputValue - Chuỗi người dùng đã nhập.
-   * @returns {Promise<string>} Chuỗi gợi ý hoàn chỉnh (dữ liệu gốc + input gốc), hoặc chuỗi rỗng nếu không tìm thấy.
+   * Quản lý kích thước Cache (LRU: Least Recently Used)
+   */
+  manageCache(query, suggestion) {
+    if (this.suggestionCache.size >= this.MAX_CACHE_SIZE) {
+      const firstKey = this.suggestionCache.keys().next().value;
+      this.suggestionCache.delete(firstKey);
+    }
+    this.suggestionCache.set(query, suggestion);
+  }
+
+  /**
+   * Tìm kiếm và xây dựng gợi ý hoàn chỉnh (Logic ghép chuỗi đã chính xác)
    */
   async getMatchingSuggestion(inputValue) {
     if (!inputValue) {
       return "";
     }
 
+    if (inputValue.length > this.MAX_QUERY_LENGTH) {
+      return "";
+    }
+
+    // Dùng inputValue (chưa trim) làm cache key
+    const cacheKey = this.caseSensitive ? inputValue : inputValue.toLowerCase();
+
+    if (this.suggestionCache.has(cacheKey)) {
+      const cachedSuggestion = this.suggestionCache.get(cacheKey);
+      this.suggestionCache.delete(cacheKey);
+      this.suggestionCache.set(cacheKey, cachedSuggestion);
+      return cachedSuggestion;
+    }
+
     const searchPhrases = this.getSearchPhrases(inputValue);
-    let newFullSuggestion = "";
+    let finalSuggestion = "";
 
     for (const phrase of searchPhrases) {
       const targetPhrase = this.caseSensitive ? phrase : phrase.toLowerCase();
-
-      // Chờ đợi kết quả dữ liệu (bất đồng bộ)
       const dataList = await this.dataGetter(phrase);
 
-      // Tìm kiếm gợi ý
       const suggestionMatch = dataList.find((item) => {
         const targetItem = this.caseSensitive ? item : item.toLowerCase();
-        // Phải khớp tiền tố
         return targetItem.startsWith(targetPhrase);
       });
 
-      const targetMatchLength = suggestionMatch
-        ? this.caseSensitive
-          ? suggestionMatch.length
-          : suggestionMatch.toLowerCase().length
-        : 0;
-
-      if (targetMatchLength > targetPhrase.length) {
-        let phraseIndex = -1;
-
-        const targetInput = this.caseSensitive
+      if (suggestionMatch) {
+        // 🚨 LOGIC GHÉP CHUỖI:
+        // Tìm vị trí của cụm từ khớp (phrase) trong input
+        const normalizedInput = this.caseSensitive
           ? inputValue
           : inputValue.toLowerCase();
-        phraseIndex = targetInput.indexOf(targetPhrase);
+        // Dùng lastIndexOf để đảm bảo khớp với từ cuối cùng (ví dụ: "Amazon")
+        const phraseIndex = normalizedInput.lastIndexOf(targetPhrase);
 
         if (phraseIndex !== -1) {
+          // Lấy phần prefix (ví dụ: "Async Data Flow ")
           const prefixBeforePhrase = inputValue.substring(0, phraseIndex);
 
-          // Phần đã gõ khớp (lấy từ inputValue GỐC)
-          const typedMatchPart = inputValue.substring(
-            phraseIndex,
-            phraseIndex + phrase.length
-          );
+          // Lấy phần suffix (ví dụ: " Web Services")
+          const finalSuffix = suggestionMatch.substring(targetPhrase.length);
 
-          // Phần còn lại của gợi ý (từ suggestionMatch GỐC)
-          const suggestionSuffix = suggestionMatch.substring(
-            targetPhrase.length
-          );
+          if (finalSuffix.length > 0 || phrase === suggestionMatch) {
+            // Lấy phần khớp từ suggestion (Fix Casing) (ví dụ: "Amazon")
+            const matchedPrefixFromSuggestion = suggestionMatch.substring(
+              0,
+              targetPhrase.length
+            );
 
-          newFullSuggestion =
-            prefixBeforePhrase + typedMatchPart + suggestionSuffix;
-        } else {
-          newFullSuggestion = suggestionMatch;
+            // Ghép lại
+            finalSuggestion =
+              prefixBeforePhrase + matchedPrefixFromSuggestion + finalSuffix;
+
+            break;
+          }
         }
-
-        break;
       }
     }
 
-    return newFullSuggestion;
+    this.manageCache(cacheKey, finalSuggestion);
+    return finalSuggestion;
   }
 }

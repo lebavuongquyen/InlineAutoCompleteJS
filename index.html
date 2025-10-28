@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Inline Autocomplete Demo</title>
+  </head>
+  <body>
+    <h1>Inline Autocomplete Demo (Vanilla JS Build - 1 File)</h1>
+
+    <div class="demo-section">
+      <h2>Demo 1: Case Insensitive (gõ 'a' -> 'Async Data Flow')</h2>
+      <div id="autocomplete-container"></div>
+    </div>
+
+    <div class="demo-section">
+      <h2>Demo 2: Case Sensitive (gõ 'a' KHÔNG KHỚP 'Apple Mac')</h2>
+      <div id="autocomplete-container-case"></div>
+    </div>
+
+    <p>
+      Gõ và nhấn **Tab** để kiểm tra tính năng hoàn chỉnh 1 file (Logic, DOM,
+      Style).
+    </p>
+
+    <script src="/dist/InlineAutoComplete.min.js"></script>
+
+    <script>
+      // Mock Data: Dữ liệu mẫu (Casing và khoảng trắng)
+      const mockData = [
+        "Async Data Flow",
+        "Apple Mac",
+        "Amazon Web Services",
+        "Angular Framework",
+        "async-await",
+        "Application Gateway",
+      ];
+
+      // Data Getter: Dùng cho Case Insensitive (Lọc theo chữ thường)
+      function mockDataGetter(query) {
+        const normalizedQuery = query.toLowerCase();
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            const results = mockData.filter((item) =>
+              item.toLowerCase().includes(normalizedQuery)
+            );
+            resolve(results);
+          }, 200);
+        });
+      }
+
+      // Data Getter: Dùng cho Case Sensitive (Lọc theo casing gốc)
+      function mockCaseSensitiveDataGetter(query) {
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            // Filter trực tiếp trên data gốc
+            const results = mockData.filter((item) => item.includes(query));
+            resolve(results);
+          }, 200);
+        });
+      }
+
+      // 1. KHỞI TẠO: Case Insensitive
+      const acInsensitive = new InlineAutoCompleteJS({
+        containerId: "autocomplete-container",
+        dataGetter: mockDataGetter,
+        caseSensitive: false,
+      });
+
+      // 2. KHỞI TẠO: Case Sensitive
+      const acSensitive = new InlineAutoCompleteJS({
+        containerId: "autocomplete-container-case",
+        dataGetter: mockCaseSensitiveDataGetter,
+        caseSensitive: true,
+      });
+    </script>
+  </body>
+</html>
